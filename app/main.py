@@ -3,14 +3,16 @@ from matplotlib.pylab import randint
 from app.utils import load_data_json
 from fastapi import HTTPException,FastAPI,Query,Path
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel,Field ,UUID4
+from pydantic import BaseModel,Field ,UUID4 , validator,field_validator
 from typing import Annotated,Optional,Literal,List
 import json
 from app.model_utils import predict_email
 import logging
+import unicodedata
 from contextlib import asynccontextmanager
 import os
 from fastapi import Response
+
 # Add at top of file
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -24,6 +26,7 @@ def generate_unique_id(existing_ids, min_id=0, max_id=99999999):
         new_id = random.randint(min_id, max_id)
         if new_id not in existing_ids:
             return new_id
+        
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global EMAIL_CACHE
@@ -53,51 +56,50 @@ def about():
 
 # creating our pydantic object data:
 class Emails_data(BaseModel):
-    subject: Annotated[str,Field(...,description="copy your email subject for that")]
+    Subject: Annotated[str,Field(...,description="copy your email subject for that")]
     Message: Annotated[str,Field(...,description="the content of your email")]
     date : Annotated[str,Field(...,description="the date of your message")]
     classification: Annotated[Optional[Literal["spam","ham"]],Field(default=None,description="Spam or ham classification")]
     MessageID:   Annotated[Optional[int], Field(default=None)]  # will auto-generate if missing
-@app.post("/predict")    
-def new_messages(email: Emails_data):
+    # Validator ensures any input becomes string
+    @validator("Subject", "Message", pre=True)
+    def ensure_string(cls, v):
+        if v is None:
+            return ""
+        return str(v)
+    @field_validator("Message", mode="before")
+    def normalize_text(text):
+        if text is None:
+            return ""
+         # Normalize unicode (curly quotes → straight, etc.)
+        text = unicodedata.normalize("NFKC", str(text))
+        # Keep printable characters + \n and \t only
+        text = "".join(ch for ch in text if ch >= " " or ch in "\n\t")
+        return text
+
+@app.post("/predict")
+def predict_email_endpoint(email: Emails_data):
     global EMAIL_CACHE
-    data = EMAIL_CACHE  # local reference
 
-    # Extract all existing Message IDs
-    existing_ids = {e["Message ID"] for e in data}
-
-    # Auto-generate MessageID if not provided
+    # Auto-generate unique MessageID
+    existing_ids = {e.get("MessageID", 0) for e in EMAIL_CACHE}
     if email.MessageID is None:
-        email.MessageID = generate_unique_id(existing_ids)
-
-    # Double-check for duplicates (safe-guard)
+        email.MessageID = max(existing_ids, default=0) + 1
     if email.MessageID in existing_ids:
-        raise HTTPException(status_code=400, detail="Message ID already exists")
-    
-    # Predict classification
-    prediction = predict_email(email.Message)
+        raise HTTPException(status_code=400, detail="MessageID already exists")
+
+    # Predict email (your model)
+    prediction = predict_email(email.Message)  # your TF-IDF + NB
     email.classification = prediction
 
-    # Map Pydantic keys → JSON keys
-    new_email = {
-        "Message ID": email.MessageID,
-        "Subject": email.subject,
+    # Save email
+    EMAIL_CACHE.append({
+        "MessageID": email.MessageID,
+        "Subject": email.Subject,
         "Message": email.Message,
         "classification": email.classification,
-        "Date": email.date
-    }
-
-    # Append and save
-    data.append(new_email)
-    logger.info(f"After append, data has {len(data)} emails")
-    save_data(data)
-    logger.info("Save completed")
-
-    # Verify
-    verify_data = load_data_json()
-    logger.info(f"VERIFICATION: File now contains {len(verify_data)} emails")
-    if len(verify_data) != len(data):
-        logger.error(f"DATA LOSS! Expected {len(data)}, but file has {len(verify_data)}")
+        "date": email.date
+    })
 
     return JSONResponse(
         status_code=200,
@@ -106,7 +108,6 @@ def new_messages(email: Emails_data):
             "MessageID": email.MessageID
         }
     )
-
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok", "model_loaded": True}
