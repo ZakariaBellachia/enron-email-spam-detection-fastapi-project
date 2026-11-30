@@ -1,0 +1,17 @@
+FROM python:3.10-slim
+
+WORKDIR /app
+
+# Install dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy application, trained models, and dataset
+COPY app ./app
+COPY data ./data
+
+# Python configuration
+ENV PYTHONUNBUFFERED=1
+
+# Start FastAPI using Vercel's assigned port
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-80}"]

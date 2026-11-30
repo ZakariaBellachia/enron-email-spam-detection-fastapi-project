@@ -1,0 +1,30 @@
+{
+  "services": {
+    "frontend": {
+      "root": ".",
+      "entrypoint": "Dockerfile.frontend.vercel",
+      "runtime": "container",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "backend",
+          "format": "url",
+          "env": "BACKEND_URL"
+        }
+      ]
+    },
+    "backend": {
+      "root": ".",
+      "entrypoint": "Dockerfile.backend.vercel",
+      "runtime": "container"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ]
+}
